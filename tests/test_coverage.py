@@ -256,3 +256,21 @@ class PlaceholderIsAnchoredTest(unittest.TestCase):
         t = ("9/28/26 CS: Precall done. KubeVirt has no change block tracking yet, "
              "so large disks may back up slower. Next: get the outcome.")
         self.assertFalse(is_placeholder(t))
+
+
+class PlaceholderMustBeTheWholeEntryTest(unittest.TestCase):
+    """An entry that opens with the NSTR phrase and then carries substance was read as
+    thin (Montgomery 118 words, TMHNA 45 words, 9/19/26; issue #34)."""
+
+    def test_short_tail_after_phrase_is_still_thin(self):
+        from opp_axi.cli import is_placeholder
+        self.assertTrue(is_placeholder(
+            "9/18/26 CS: No new activity this week. Waiting on their reply."))
+
+    def test_phrase_then_substance_is_not_thin(self):
+        from opp_axi.cli import is_placeholder
+        t = ("9/19/26 CS: No new activity this week. Set Technical Risk to Medium: the "
+             "customer confirmed their storage team owns the Portworx migration, the PoC "
+             "cluster is sized at three nodes, and the GPU quota request is still open "
+             "with their cloud team. Next: confirm the quota on the 9/24 call.")
+        self.assertFalse(is_placeholder(t))
