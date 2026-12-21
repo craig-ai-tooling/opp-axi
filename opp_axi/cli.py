@@ -541,8 +541,15 @@ def entry_author(text):
     return m.group(1) if m else None
 
 
+# A placeholder is the phrase and little else. "No new activity this week." followed by
+# a paragraph of substance is a real entry (Montgomery 118 words, 9/19/26; issue #34).
+PLACEHOLDER_TAIL_WORDS = 12
+
+
 def is_placeholder(text):
-    return bool(PLACEHOLDER.search(first_line(text)))
+    ln = first_line(text)
+    m = PLACEHOLDER.search(ln)
+    return bool(m) and len(ln[m.end():].split()) <= PLACEHOLDER_TAIL_WORDS
 
 
 def money(n):
