@@ -1571,6 +1571,61 @@ def colleague_only(m, known):
     return bool(others) and others <= known
 
 
+def owned_hits(hits, toks, ambiguous=frozenset(), explicit=frozenset()):
+    """HITS, if they are evidence for the account owning TOKS; else empty.
+
+    A hit needs a token no other account owns (`ambiguous`), or one the repo declared on
+    purpose (`explicit`: slug or alias), or EVERY non-industry token of the account. The
+    last clause keeps toyota = {toyota} matching a Toyota meeting, while tmhna = {tmhna,
+    toyota, material, handling} needs more than the word "toyota" (issue #33)."""
+    hits, toks = set(hits), set(toks)
+    if hits - ambiguous or hits & explicit or (hits and toks - INDUSTRY <= hits):
+        return hits
+    return set()
+
+
+def cal_matches(events, toks, vocab, expl, doms, ambiguous=frozenset()):
+    """Calendar events that are about this account, and the domains they teach.
+
+    Match on a known domain first, else on a name token in the title. Returns
+    (rows, doms) where doms is the input set plus what domain-matched events taught."""
+    doms = set(doms)
+    rows = []
+    for ev in events:
+        if (ev.get("status") or "") == "cancelled":
+            continue
+        summary = ev.get("summary") or ""
+        atts = [x.get("email", "") for x in (ev.get("attendees") or [])]
+        ext = sorted({e.split("@")[-1].lower() for e in atts
+                      if "@" in e and not e.split("@")[-1].lower().endswith("spectrocloud.com")})
+        # A domain hit on a word another account also owns is not evidence. tmhna owns
+        # "toyota" through its account name, so toyota.com matched, was learned, and pulled
+        # every TMNA thread into tmhna's evidence (16 of 16 signals, 9/19/26; issue #33).
+        by_dom = any(d in ext for d in doms) or bool(
+            owned_hits(domain_hits(toks, vocab, expl, ext), toks, ambiguous, expl))
+        # Title matching is anchored now (`t in summary` matched "health" inside
+        # "HealthCare"), and a title hit on an industry word alone is not evidence: every
+        # account in the sector owns it. "Centauri Health Solutions" is not an Elevance
+        # Health meeting. Nor is a hit on a word another account owns.
+        title_toks = {t for t in toks if text_hit(t, norm_hay(summary))} - INDUSTRY
+        by_tok = bool(owned_hits(title_toks, toks, ambiguous))
+        if not (by_dom or by_tok):
+            continue
+        # Learn ONLY from domain evidence. Learning from a title match is what turned one
+        # loose row into a contaminated set: a single surname or industry word matched,
+        # its attendees' domains were adopted as the account's own, and every later meeting
+        # on those domains then matched by_dom — and the poisoned domains went on to drive
+        # the Gmail query too.
+        if by_dom:
+            # Learn customer domains only. A partner on the invite is a route to market, not
+            # the account — learning shi.com here is what made Tesla's SHI call read as Ivanti.
+            doms |= {d for d in ext if d not in FREEMAIL and d not in PARTNER_DOMAINS}
+        st = (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date") or ""
+        rows.append({"date": st[5:10], "summary": summary[:50],
+                     "n": len(atts), "ext": ";".join(ext[:3])})
+    return rows, doms
+
+
 def meeting_hits(m, toks, ambiguous=frozenset(), known=frozenset()):
     """The tokens that make Wispr meeting M about the account owning TOKS; empty when it is not.
 
@@ -1588,9 +1643,7 @@ def meeting_hits(m, toks, ambiguous=frozenset(), known=frozenset()):
     hay = norm_hay(text)
     toks = set(toks)
     hits = {t for t in toks if text_hit(t, hay)} - INDUSTRY
-    if hits - ambiguous or (hits and toks - INDUSTRY <= hits):
-        return hits
-    return set()
+    return owned_hits(hits, toks, ambiguous)
 
 
 def meeting_key(m):
@@ -1851,36 +1904,11 @@ def cmd_evidence(a):
             f"Scaffold a dir with /new-opp, or pass a slug.", E_NOTFOUND)
 
     # ── calendar: match on known domain first, else on a name token in the title.
-    #    Any matched event teaches us new customer domains for the mail query below.
-    cal_rows = []
-    for ev in cal_range(g, since.strftime("%Y-%m-%d"), hi.strftime("%Y-%m-%d")):
-        if (ev.get("status") or "") == "cancelled":
-            continue
-        summary = ev.get("summary") or ""
-        atts = [x.get("email", "") for x in (ev.get("attendees") or [])]
-        ext = sorted({e.split("@")[-1].lower() for e in atts
-                      if "@" in e and not e.split("@")[-1].lower().endswith("spectrocloud.com")})
-        by_dom = any(d in ext for d in doms) or bool(domain_hits(toks, vocab, expl, ext))
-        # Title matching is anchored now (`t in summary` matched "health" inside
-        # "HealthCare"), and a title hit on an industry word alone is not evidence: every
-        # account in the sector owns it. "Centauri Health Solutions" is not an Elevance
-        # Health meeting.
-        title_toks = [t for t in toks if text_hit(t, norm_hay(summary))]
-        by_tok = any(t not in INDUSTRY for t in title_toks)
-        if not (by_dom or by_tok):
-            continue
-        # Learn ONLY from domain evidence. Learning from a title match is what turned one
-        # loose row into a contaminated set: a single surname or industry word matched,
-        # its attendees' domains were adopted as the account's own, and every later meeting
-        # on those domains then matched by_dom — and the poisoned domains went on to drive
-        # the Gmail query too.
-        if by_dom:
-            # Learn customer domains only. A partner on the invite is a route to market, not
-            # the account — learning shi.com here is what made Tesla's SHI call read as Ivanti.
-            doms |= {d for d in ext if d not in FREEMAIL and d not in PARTNER_DOMAINS}
-        st = (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date") or ""
-        cal_rows.append({"date": st[5:10], "summary": summary[:50],
-                         "n": len(atts), "ext": ";".join(ext[:3])})
+    #    A domain-matched event teaches us new customer domains for the mail query below.
+    amb = ambiguous_tokens(idx)
+    cal_rows, doms = cal_matches(
+        cal_range(g, since.strftime("%Y-%m-%d"), hi.strftime("%Y-%m-%d")),
+        toks, vocab, expl, doms, amb)
 
     after = since.strftime("%Y/%m/%d")
     dl = sorted(doms)[:4]
@@ -1889,7 +1917,7 @@ def cmd_evidence(a):
     zoom_rows = []
     for m in gmail_search(g, f'from:no-reply@zoom.us after:{after}', a.limit, snip=200):
         subj = m["subject"].lower()
-        if not any(text_hit(t, norm_hay(subj)) for t in toks):
+        if not owned_hits({t for t in toks if text_hit(t, norm_hay(subj))}, toks, amb):
             continue
         zoom_rows.append({"date": m["date"], "subject": m["subject"], "recap": m["snippet"]})
 
@@ -1900,7 +1928,10 @@ def cmd_evidence(a):
         # returns every account in the sector — `subject:healthcare` is what filled
         # MedImpact's evidence with GE HealthCare threads. Fall back to one only if the
         # account genuinely has nothing else.
-        distinct = [t for t in toks if t not in INDUSTRY]
+        # A word another account owns ("toyota" for woven and tmhna) is a poor subject
+        # term for the same reason.
+        distinct = ([t for t in toks if t not in INDUSTRY and t not in amb]
+                    or [t for t in toks if t not in INDUSTRY])
         subj_toks = sorted(distinct or toks, key=lambda t: (-len(t), t))[:2]
         terms = [f"from:{d} OR to:{d}" for d in dl] +                 [f'subject:{t}' for t in subj_toks]
         q = (f'after:{after} ({" OR ".join(terms)}) -from:no-reply@zoom.us '
@@ -1937,7 +1968,7 @@ def cmd_evidence(a):
     wstate = wispr_state(wrecs, wmeta)
     wispr_rows = ([] if wstate in ("off", "absent")
                   else wispr_match(wrecs, toks, since, a.limit, 400 if a.full else 190,
-                                   ambiguous=ambiguous_tokens(idx)))
+                                   ambiguous=amb))
     wwarn = wispr_line(wrecs, wmeta, hi)
 
     n = (len(cal_rows) + len(zoom_rows) + len(mail_rows) + len(repo_rows) + len(wispr_rows))
